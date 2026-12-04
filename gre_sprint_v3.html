@@ -345,8 +345,9 @@ const URL0='https://raw.githubusercontent.com/grammaniac/gre-vocabulary-quiz/mai
 const $=x=>document.getElementById(x);let data=[],pages=[],mode=0,pos=0,shown=true,wordShown=true,hint=true;let state={marks:{},positions:{},orders:{}};try{let old=JSON.parse(localStorage.getItem('gre-sprint-state-v3')||'null');if(old)state={...state,...old};else state.marks=JSON.parse(localStorage.getItem('gre-sprint-state-v2')||'{}').marks||{}}catch{};// Keep existing storage indexes for the corresponding study rounds.
 const polysemyMode = 9;
 const synonymMode = 10;
+const shuffledSynonymMode = 11;
 const subgroupSyncPrefix = "subgroup:";
-const roundModes = [0, 1, 2, 3, 6, 8, 7, polysemyMode, synonymMode];
+const roundModes = [0, 1, 2, 3, 6, 8, 7, polysemyMode, synonymMode, shuffledSynonymMode];
 const markedMode = -1;
 let lastMarkChange;
 let recordLocalProgress;
@@ -538,6 +539,37 @@ function subgroupKey(family, label) {
   return JSON.stringify([family, label]);
 }
 
+function isSynonymMode() {
+  return mode === synonymMode || mode === shuffledSynonymMode;
+}
+
+function buildShuffledSynonymPages(grouped) {
+  const subgroups = new Map();
+  for (const page of grouped) {
+    for (const word of page.items) {
+      const label = word.subLabel ?? word.meaning;
+      const key = subgroupKey(page.title, label);
+      if (!subgroups.has(key)) subgroups.set(key, []);
+      subgroups.get(key).push({...word, subLabel: label, sourceFamily: page.title});
+    }
+  }
+
+  const order = state.orders[shuffledSynonymMode] || [];
+  const retained = new Set(order.filter(key => subgroups.has(key)));
+  const added = [...subgroups.keys()].filter(key => !retained.has(key));
+  const shuffled = [...retained, ...mix(added)];
+  if (shuffled.length !== order.length || added.length) state.orders[shuffledSynonymMode] = shuffled;
+
+  const onlyWeak = $('only-weak-subgroups').checked;
+  const visible = onlyWeak ? shuffled.filter(key => state.subgroupMarks?.[key]) : shuffled;
+  return chunks(visible, 8, '랜덤 소그룹').map(page => ({
+    ...page,
+    items: page.items.flatMap((key, index) =>
+      subgroups.get(key).map(word => ({...word, sub: subgroupCode(index)}))
+    ),
+  }));
+}
+
 function buildSynonymPages(grouped) {
   if (!$('only-weak-subgroups').checked) return grouped;
   return grouped.map(page => ({
@@ -588,7 +620,8 @@ function build(resetVisibility = true) {
     pages = buildPolysemyPages(data);
   } else {
     const grouped = meaningPages(data);
-    if (mode === synonymMode) pages = buildSynonymPages(grouped);
+    if (mode === shuffledSynonymMode) pages = buildShuffledSynonymPages(grouped);
+    else if (mode === synonymMode) pages = buildSynonymPages(grouped);
     else pages = mode === markedMode ? markedPages(grouped) : isWeakMode() ? filterMarkedPages(grouped) : grouped;
   }
   const savedGroup = state.weakGroups?.[mode];
@@ -606,7 +639,7 @@ function build(resetVisibility = true) {
 function renderRounds() {
   $('modes').replaceChildren(...[...roundModes, markedMode].map((id, index) => {
     const button = document.createElement('button');
-    const title = id === markedMode ? '?·무표시 모아보기' : id === polysemyMode ? '8회독 · 다의어' : id === synonymMode ? '9회독 · 유의어' : `${index + 1}회독`;
+    const title = id === markedMode ? '?·무표시 모아보기' : id === polysemyMode ? '8회독 · 다의어' : id === synonymMode ? '9회독 · 유의어' : id === shuffledSynonymMode ? '10회독 · 유의어 2' : `${index + 1}회독`;
     button.textContent = state.completed?.[id] ? `${title} ✓` : title;
     button.className = id === mode ? 'active' : '';
     button.setAttribute('aria-pressed', String(id === mode));
@@ -654,7 +687,7 @@ function renderStats() {
   return {done, total};
 }
 
-function render(){const g=pages[pos];renderRounds();$('mark-tools').hidden=mode!==markedMode;$('reset').hidden=mode===markedMode;$('undo-mark').hidden=!lastMarkChange||state.marks[lastMarkChange.id]!==lastMarkChange.after;$('subgroup-tools').hidden=mode!==synonymMode;const {done,total}=renderStats();$('progress').value=total?done/total:0;$('jump').replaceChildren(...pages.map((p,i)=>{let o=document.createElement('option');o.value=i;o.textContent=`${i+1}. ${p.title}`;return o}));$('jump').value=pos;$('note').textContent=mode===synonymMode?'소그룹 뜻과 단어를 함께 외우고, 다시 볼 소그룹에 별을 붙이세요.':mode===polysemyMode?'단어를 보고 서로 다른 뜻을 떠올린 뒤, 뜻을 열어 비교하세요.':isWeakMode()?'전체 회독의 의미군에서 ?·★ 표시 단어만 복습':mode===0?'큰 의미군 → A/B/C 의미 소그룹 · 다의어는 여러 그룹에서 같은 기록을 공유 · 대체 가능성은 문맥에 따라 다름':'';$('words').replaceChildren();let lastSub=null;for(let w of g?.items||[]){if(w.sub&&w.sub!==lastSub){let h=document.createElement('div');h.className='subhead';h.dataset.code=w.sub;h.dataset.label=w.subLabel;const title=document.createElement('span');title.className='subhead-title';h.append(title);if(mode===synonymMode)addSubgroupMarkButton(h,g.title,w.subLabel);$('words').append(h);lastSub=w.sub}let row=document.createElement('div');row.className='word';let b=document.createElement('b');b.textContent=w.word;let m=document.createElement('div');m.className='meaning';m.textContent=w.meaning;const usage=USAGE_NOTES[w.word.toLowerCase()];if(mode!==7&&usage?.[0]===g.title){const example=document.createElement('small');example.className='usage-note';example.textContent=usage[1];m.append(example)}b.onclick=()=>{m.style.visibility=m.style.visibility==='hidden'?'visible':'hidden'};let box=document.createElement('div');for(let [v,label] of [[1,'?'],[2,'★']]){let s=document.createElement('button');s.textContent=label;s.className='star '+(state.marks[w.id]===v?'on':'');s.setAttribute('aria-pressed',String(state.marks[w.id]===v));s.onclick=()=>{const before=state.marks[w.id];const after=before===v?undefined:v;lastMarkChange={id:w.id,before,after};setMark(w.id,after)};box.append(s)}row.append(b,m,box);$('words').append(row)}updateVisibility();$('prev').disabled=pos===0;$('next').disabled=mode===markedMode?pos>=pages.length-1:!g&&!isWeakMode();$('next').textContent=mode!==markedMode&&(!g||pos===pages.length-1)?'회독 완료 ✓':'다음 그룹 →'}function setHiddenButton(id, hidden, showLabel, hideLabel) {
+function render(){const g=pages[pos];renderRounds();$('mark-tools').hidden=mode!==markedMode;$('reset').hidden=mode===markedMode;$('undo-mark').hidden=!lastMarkChange||state.marks[lastMarkChange.id]!==lastMarkChange.after;$('subgroup-tools').hidden=!isSynonymMode();const {done,total}=renderStats();$('progress').value=total?done/total:0;$('jump').replaceChildren(...pages.map((p,i)=>{let o=document.createElement('option');o.value=i;o.textContent=`${i+1}. ${p.title}`;return o}));$('jump').value=pos;$('note').textContent=isSynonymMode()?'소그룹 뜻과 단어를 함께 외우고, 다시 볼 소그룹에 별을 붙이세요.':mode===polysemyMode?'단어를 보고 서로 다른 뜻을 떠올린 뒤, 뜻을 열어 비교하세요.':isWeakMode()?'전체 회독의 의미군에서 ?·★ 표시 단어만 복습':mode===0?'큰 의미군 → A/B/C 의미 소그룹 · 다의어는 여러 그룹에서 같은 기록을 공유 · 대체 가능성은 문맥에 따라 다름':'';$('words').replaceChildren();let lastSub=null;for(let w of g?.items||[]){if(w.sub&&w.sub!==lastSub){let h=document.createElement('div');h.className='subhead';h.dataset.code=w.sub;h.dataset.label=w.subLabel;const title=document.createElement('span');title.className='subhead-title';h.append(title);if(isSynonymMode())addSubgroupMarkButton(h,w.sourceFamily??g.title,w.subLabel);$('words').append(h);lastSub=w.sub}let row=document.createElement('div');row.className='word';let b=document.createElement('b');b.textContent=w.word;let m=document.createElement('div');m.className='meaning';m.textContent=w.meaning;const usage=USAGE_NOTES[w.word.toLowerCase()];if(mode!==7&&usage?.[0]===(w.sourceFamily??g.title)){const example=document.createElement('small');example.className='usage-note';example.textContent=usage[1];m.append(example)}b.onclick=()=>{m.style.visibility=m.style.visibility==='hidden'?'visible':'hidden'};let box=document.createElement('div');for(let [v,label] of [[1,'?'],[2,'★']]){let s=document.createElement('button');s.textContent=label;s.className='star '+(state.marks[w.id]===v?'on':'');s.setAttribute('aria-pressed',String(state.marks[w.id]===v));s.onclick=()=>{const before=state.marks[w.id];const after=before===v?undefined:v;lastMarkChange={id:w.id,before,after};setMark(w.id,after)};box.append(s)}row.append(b,m,box);$('words').append(row)}updateVisibility();$('prev').disabled=pos===0;$('next').disabled=mode===markedMode?pos>=pages.length-1:!g&&!isWeakMode();$('next').textContent=mode!==markedMode&&(!g||pos===pages.length-1)?'회독 완료 ✓':'다음 그룹 →'}function setHiddenButton(id, hidden, showLabel, hideLabel) {
   const button = $(id);
   button.textContent = hidden ? showLabel : hideLabel;
   button.setAttribute('aria-pressed', String(hidden));
@@ -664,7 +697,7 @@ function updateGroupVisibility() {
   const group = pages[pos];
   $('group').textContent = group
     ? (hint ? group.title : '그룹명 숨김')
-    : (mode === synonymMode ? '해당하는 유의어 소그룹 없음' : mode === markedMode ? '해당하는 단어 없음' : isWeakMode() ? '표시한 취약 단어 없음' : '학습할 항목 없음');
+    : (isSynonymMode() ? '해당하는 유의어 소그룹 없음' : mode === markedMode ? '해당하는 단어 없음' : isWeakMode() ? '표시한 취약 단어 없음' : '학습할 항목 없음');
   for (const heading of $('words').querySelectorAll('.subhead')) {
     const {code, label} = heading.dataset;
     heading.querySelector('.subhead-title').textContent = hint ? `${code} · ${label}` : code;
@@ -728,7 +761,7 @@ $('hint').onclick=()=>{
 $('reset').onclick=()=>{
   if (confirm('현재 회독 위치와 완료 표시를 초기화할까요? 취약 표시는 유지됩니다.')) {
     clearRoundPosition();
-    delete state.orders[mode];
+    if (mode !== shuffledSynonymMode) delete state.orders[mode];
     if (state.completed) delete state.completed[mode];
     build();
   }
