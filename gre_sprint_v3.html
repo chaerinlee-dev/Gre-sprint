@@ -539,19 +539,11 @@ function subgroupKey(family, label) {
 }
 
 function buildSynonymPages(grouped) {
-  const onlyWeak = $('only-weak-subgroups').checked;
-  return grouped.map(page => {
-    const groups = new Map();
-    for (const word of page.items) {
-      if (!word.sub) continue;
-      if (!groups.has(word.sub)) groups.set(word.sub, []);
-      groups.get(word.sub).push(word);
-    }
-    const items = [...groups.values()].filter(words =>
-      words.length > 1 && (!onlyWeak || state.subgroupMarks?.[subgroupKey(page.title, words[0].subLabel)])
-    ).flat();
-    return {...page, items};
-  }).filter(page => page.items.length);
+  if (!$('only-weak-subgroups').checked) return grouped;
+  return grouped.map(page => ({
+    ...page,
+    items: page.items.filter(word => word.sub && state.subgroupMarks?.[subgroupKey(page.title, word.subLabel)])
+  })).filter(page => page.items.length);
 }
 
 function addSubgroupMarkButton(heading, family, label) {
