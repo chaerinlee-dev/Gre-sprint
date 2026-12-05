@@ -351,7 +351,10 @@ const roundModes = [0, 1, 2, 3, 6, 8, 7, polysemyMode, synonymMode, shuffledSyno
 const markedMode = -1;
 let lastMarkChange;
 let recordLocalProgress;
-function save(){try{localStorage.setItem('gre-sprint-state-v3',JSON.stringify(state))}catch{};recordLocalProgress?.()}
+function save(sync = true) {
+  try { localStorage.setItem('gre-sprint-state-v3', JSON.stringify(state)); } catch {}
+  if (sync) recordLocalProgress?.();
+}
 function clean(s){return String(s||'').replace(/<br\s*\/?\s*>/gi,'\n').replace(/<[^>]*>/g,'').trim()}function parse(t){let a=t.indexOf('['),b=t.lastIndexOf(']');let arr=JSON.parse(t.slice(a,b+1));if(!Array.isArray(arr)||!arr.length||!arr.every(x=>x.word&&x.meaning))throw Error('단어 배열 형식 확인 필요');data=arr.map((x,i)=>({id:String(x.cn??i),word:x.word,meaning:clean(x.meaning),ch:x.ch}));$('status').textContent=`${data.length.toLocaleString()}개 원본 항목 · 고유 표제어 ${new Set(data.map(x=>x.word.toLowerCase())).size.toLocaleString()}개`;try{localStorage.setItem('gre-sprint-data',JSON.stringify(data))}catch{};$('app').hidden=false;build();}async function load(){try{let r=await fetch(URL0);if(!r.ok)throw Error(r.status);parse(await r.text())}catch(e){$('status').textContent='자동 연결 실패. 원본 파일을 저장해서 선택하거나 텍스트를 붙여넣어 주세요.'}}$('fetch').onclick=load;$('file').onchange=async e=>{try{parse(await e.target.files[0].text())}catch(e){$('status').textContent=e.message}};$('parse').onclick=()=>{try{parse($('paste').value)}catch(e){$('status').textContent=e.message}};
 function mix(a){a=[...a];for(let i=a.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}function chunks(a,n,title){return Array.from({length:Math.ceil(a.length/n)},(_,i)=>({title:title+(a.length>n?` ${i+1}`:''),items:a.slice(i*n,(i+1)*n)}))}// Extra senses reference the same source item and never create another progress ID.
 const legacyGroupRanks = new Map(ORDER.map((title, index) => [title, index]));
@@ -607,7 +610,7 @@ function addSubgroupMarkButton(heading, family, label) {
 
 $('only-weak-subgroups').onchange = () => build(false);
 
-function build(resetVisibility = true) {
+function build(resetVisibility = true, sync = true) {
   migrateRoundPositions();
   if (mode === 7) {
     let order = state.orders[mode];
@@ -632,7 +635,7 @@ function build(resetVisibility = true) {
     wordShown = true;
     hint = mode !== 7;
   }
-  save();
+  save(sync);
   render();
 }
 
@@ -785,6 +788,7 @@ function readStudyProgress() {
 }
 
 function applyStudyProgress(progress) {
+  const before = JSON.stringify(readStudyProgress());
   state.marks = {...progress.marks};
   state.subgroupMarks = Object.fromEntries(Object.entries(progress.rounds)
     .filter(([key, marked]) => key.startsWith(subgroupSyncPrefix) && marked === true)
@@ -793,12 +797,19 @@ function applyStudyProgress(progress) {
   state.completed ??= {};
   for (const id of roundModes) {
     const round = progress.rounds[id] || {};
+    const localOrder = state.orders[shuffledSynonymMode];
+    // A page number from a different shuffle cannot resume this browser's list.
+    if (id === shuffledSynonymMode && localOrder?.length &&
+        JSON.stringify(round.order) !== JSON.stringify(localOrder)) {
+      if (round.completed) state.completed[id] = true;
+      continue;
+    }
     for (const [field, key] of [['positions','position'], ['orders','order'], ['weakGroups','group'], ['completed','completed']]) {
       if (Object.hasOwn(round, key)) state[field][id] = round[key];
       else delete state[field][id];
     }
   }
-  build(false);
+  if (JSON.stringify(readStudyProgress()) !== before) build(false, false);
 }
 
 async function startProgressSync() {
