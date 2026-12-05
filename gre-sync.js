@@ -27,6 +27,9 @@ function overlay(record, changes) {
   return next;
 }
 
+// Keep the revision inside the existing Firestore schema.
+const revisionKey = '$syncRevision';
+
 export async function connectProgress({readLocal, applyRemote, button, status}, adapter) {
   const backend = adapter ?? await firebaseBackend();
   let session;
@@ -52,13 +55,26 @@ export async function connectProgress({readLocal, applyRemote, button, status}, 
     }
   }
 
+  function applyRecord(current, record) {
+    if (session !== current || !record) return;
+    const revision = record.revision ?? 0;
+    if (revision < current.revision) return;
+    current.revision = revision;
+    current.latestRecord = record;
+    const next = overlay(record, current.pending);
+    if (Object.keys(changesBetween(current.baseline, next)).length) {
+      current.baseline = next;
+      applyRemote(next);
+    }
+  }
+
   function flush(current) {
     if (session !== current || !current.ready || current.writing || !Object.keys(current.pending).length) return;
     const batch = current.pending;
     current.writing = true;
     updateStatus('학습 기록 저장 중…');
     backend.change(current.uid, record => overlay(record ?? current.baseline, batch))
-      .then(() => {
+      .then(committed => {
         for (const field of ['marks', 'rounds']) {
           const outstanding = Object.fromEntries(Object.entries(current.pending[field] || {}).filter(
             ([key, value]) => !(Object.hasOwn(batch[field] || {}, key) && JSON.stringify(batch[field][key]) === JSON.stringify(value))
@@ -69,6 +85,8 @@ export async function connectProgress({readLocal, applyRemote, button, status}, 
         persist(current);
         if (session !== current) return;
         current.writing = false;
+        const latest = (committed?.revision ?? 0) < current.revision ? current.latestRecord : committed;
+        applyRecord(current, latest);
         updateStatus('학습 기록 동기화됨');
         flush(current);
       })
@@ -103,18 +121,13 @@ export async function connectProgress({readLocal, applyRemote, button, status}, 
       // Create the account record once. An older device joining later reads it.
       const initial = await backend.change(current.uid, record => record ?? readLocal());
       if (session !== current) return;
+      current.revision = initial.revision ?? 0;
+      current.latestRecord = initial;
       current.baseline = overlay(initial, current.pending);
       current.ready = true;
       applyRemote(current.baseline);
       try { localStorage.setItem(current.outbox + ':linked', 'yes'); } catch {}
-      current.stop = backend.watch(current.uid, record => {
-        if (session !== current || !record) return;
-        const next = overlay(record, current.pending);
-        if (Object.keys(changesBetween(current.baseline, next)).length) {
-          current.baseline = next;
-          applyRemote(next);
-        }
-      }, () => {
+      current.stop = backend.watch(current.uid, record => applyRecord(current, record), () => {
         if (session === current) updateStatus('동기화 연결 실패 · 이 브라우저에 저장됨');
       });
       updateStatus('학습 기록 동기화됨');
@@ -184,6 +197,11 @@ async function firebaseBackend() {
   const auth = authSdk.getAuth(app);
   const db = dbSdk.getFirestore(app);
   const accountDoc = uid => dbSdk.doc(db, 'studyProgress', uid);
+  function decode(record) {
+    if (!record) return undefined;
+    const {[revisionKey]: revision = 0, ...rounds} = record.rounds ?? {};
+    return {marks: record.marks ?? {}, rounds, revision};
+  }
   return {
     projectId: config.projectId,
     watchAuth: receive => authSdk.onAuthStateChanged(auth, receive),
@@ -192,13 +210,16 @@ async function firebaseBackend() {
     signOut: () => authSdk.signOut(auth),
     change: (uid, transform) => dbSdk.runTransaction(db, async transaction => {
       const doc = accountDoc(uid);
-      const previous = (await transaction.get(doc)).data();
+      const previous = decode((await transaction.get(doc)).data());
       const next = transform(previous);
-      if (next !== previous) transaction.set(doc, next);
-      return next;
+      if (next === previous) return next;
+      // Timestamps are intentionally avoided since transactions can be retried.
+      const revision = Math.max(previous?.revision ?? 0, Date.now()) + 1;
+      transaction.set(doc, {marks: next.marks, rounds: {...next.rounds, [revisionKey]: revision}});
+      return {...next, revision};
     }),
-    watch: (uid, receive, error) => dbSdk.onSnapshot(accountDoc(uid), snapshot => {
-      if (!snapshot.metadata.hasPendingWrites) receive(snapshot.data());
+    watch: (uid, receive, error) => dbSdk.onSnapshot(accountDoc(uid), {includeMetadataChanges: true}, snapshot => {
+      if (!snapshot.metadata.hasPendingWrites && !snapshot.metadata.fromCache) receive(decode(snapshot.data()));
     }, error),
   };
 }

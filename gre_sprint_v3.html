@@ -815,7 +815,7 @@ function applyStudyProgress(progress) {
 async function startProgressSync() {
   const status = $('sync-status');
   try {
-    const {connectProgress} = await import('./gre-sync.js');
+    const {connectProgress} = await import('./gre-sync.js?v=2');
     recordLocalProgress = await connectProgress({
       readLocal: readStudyProgress,
       applyRemote: applyStudyProgress,
